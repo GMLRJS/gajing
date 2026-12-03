@@ -1,0 +1,23 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>가징</title>
+<link rel="icon" href="/logo.svg"><!--MAPCSS--><link rel="stylesheet" href="/style.css"></head><body>
+<div id="map" aria-label="저장한 장소 지도"></div>
+<main><header><p class="brand"><img src="/logo.svg" alt="" width="32" height="32">가징</p>
+<nav id="trips" class="chips" aria-label="어디가징 바꾸기"></nav>
+<h1 id="title"></h1><p id="sub"></p><div id="invite" hidden></div></header>
+<div id="people" class="chips" aria-label="사람별 보기"></div>
+<div class="chips" id="cats" aria-label="종류별 보기"></div>
+<div class="filters"><label class="region">지역 <select id="region"></select></label><label class="sort">정렬 <select id="sort"></select></label></div>
+<div id="list"></div></main>
+<dialog id="make"><form method="dialog"><h2>어디가징 만들기</h2><p class="note">같이 갈 지역을 고르세요 (3개까지). 참여한 사람들이 저장한 그 지역 장소가 자동으로 모여요.</p>
+<div id="pick" class="chips wrap"></div><label class="sq memo">메모 <input id="memo" maxlength="20" placeholder="예: 지니랑 12월 여행" autocomplete="off"></label><div class="acts"><button value="cancel" class="ghost">닫기</button><button id="makeGo" value="" disabled>만들기</button></div></form></dialog>
+<!--MAPJS-->
+<dialog id="memoD"><form method="dialog" id="memoF"><h2>방 설정</h2><p class="note" id="memoWho"></p>
+<label class="sq">메모 <input id="memoIn" maxlength="20" placeholder="예: 지니랑 12월 여행" autocomplete="off"></label>
+<section class="sect"><div class="srow"><strong>여행 날짜</strong><button type="button" class="link" id="dclear">지우기</button></div><p class="note" id="dnote" aria-live="polite"></p><div id="cal"></div></section>
+<section class="sect"><button type="button" class="ghost wide" id="inviteBtn">친구한테 초대 링크 보내기</button><small id="inviteMsg" aria-live="polite"></small></section>
+<div class="acts"><button value="cancel" class="ghost" formnovalidate>닫기</button><button id="memoGo" value="save">저장</button></div>
+<section class="sect roomend" id="roomEndBox"></section></form></dialog>
+<dialog id="reel" aria-label="인스타 원본"><div class="reelhead"><strong id="reelName"></strong><button type="button" class="x" id="reelX" aria-label="닫기">×</button></div><div id="reelBox"></div><a id="reelApp" class="small" target="_blank" rel="noopener noreferrer">인스타 앱에서 열기</a></dialog>
+<dialog id="stay"><form method="dialog" id="stayf"><h2>숙소 추가</h2><label class="sq">숙소 이름 <input id="sq" type="search" placeholder="예: 호텔 오노마, 은행동 에어비앤비 주소" autocomplete="off"></label>
+<div id="sres" aria-live="polite"></div><div class="acts"><button value="cancel" class="ghost">닫기</button></div></form></dialog>
+<script src="/map.js"></script><script src="/app.js"></script></body></html>

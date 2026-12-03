@@ -1,0 +1,8 @@
+node_modules
+.env
+data
+logs
+tunnel.yml
+.DS_Store
+*.log
+키넣기*.command

@@ -28,10 +28,6 @@
 
 > 만들면서 내린 기술 결정과 문제 해결 과정은 [가징 기술 결정 정리](https://indigo-comte-2bb.notion.site/42c8b946e398817d933dcfc3c4f8ce3a)에 따로 정리했어요.
 
-## 만화로 보는 가징
-
-<p align="center"><img src="docs/comic/comic.gif" width="360" alt="소개 만화 (1.5초마다 다음 장으로 넘어가요)"></p>
-
 ## 무엇을 하나요
 
 1. 인스타에서 맛집 릴스나 게시물을 보다가 **@im.gajing**에게 공유해요.

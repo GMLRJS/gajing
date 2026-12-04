@@ -83,12 +83,13 @@ export function makeBot(db, { extract = realExtract, resolve = realResolve, sear
       if (gatedSeen.size > 5000) gatedSeen.clear();
       gatedSeen.set(userId, now);
       const follow = { type: 'url', title: '가징 팔로우하기', url: 'https://instagram.com/ai.nangbi' };
+      const intro = '가징임.\n맛집·카페 릴스나 게시물 DM으로 공유하면 지도에 모아줌.\n친구랑 같이 보는 지도도 만들 수 있음.\n\n';
       if (join) {
         const x = db.get('SELECT name FROM trips WHERE code=? AND personal=0', join.toUpperCase());
         return { text: `${x ? x.name + ' 어디가징에 초대받음.\n' : ''}가징은 팔로우한 사람만 씀.\n팔로우하고 아래 [들어가기] 누르면 끝.`,
           buttons: [follow, { type: 'postback', title: '팔로우했음, 들어가기', payload: 'join_' + join.toUpperCase() }] };
       }
-      return { text: '가징은 팔로우한 사람만 씀.\n팔로우하고 아래 버튼 누른 다음 다시 보내주기.', buttons: [follow, { type: 'postback', title: '팔로우했음', payload: 'follow_ok' }] };
+      return { text: intro + '가징은 팔로우한 사람만 씀.\n팔로우하고 아래 버튼 누른 다음 다시 보내주기.', buttons: [follow, { type: 'postback', title: '팔로우했음', payload: 'follow_ok' }] };
     }
     const u = db.user(userId, name, handle).id;
     avatarOf(u, avatar).catch(() => {});

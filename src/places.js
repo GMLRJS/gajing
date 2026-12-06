@@ -40,6 +40,17 @@ export async function searchNear(q, at, env = process.env) {
   const j = await json('https://dapi.kakao.com/v2/local/search/keyword.json?' + new URLSearchParams({ query: q, x: at.lng, y: at.lat, radius: '300', sort: 'distance', size: '5' }), { Authorization: 'KakaoAK ' + env.KAKAO_REST_API_KEY });
   return j.documents.map(d => makePlace({ name: d.place_name, road: d.road_address_name, lot: d.address_name, category: d.category_name + ' ' + d.category_group_code, lat: +d.y, lng: +d.x, url: d.place_url.replace(/^http:/, 'https:') }));
 }
+// 그 주소 건물에 있는 가게 (상호 없이 주소만 적힌 글). 음식점·카페 중 주소가 똑같은 곳만
+const CATS = { 맛집: ['FD6'], 술집: ['FD6'], 카페: ['CE7'], '가볼 곳': ['FD6', 'CE7', 'AT4'] };
+export async function placesAt(at, kind, env = process.env) {
+  if (!env.KAKAO_REST_API_KEY) return [];
+  const all = [];
+  for (const code of CATS[kind] || ['FD6', 'CE7']) {
+    const j = await json('https://dapi.kakao.com/v2/local/search/category.json?' + new URLSearchParams({ category_group_code: code, x: at.lng, y: at.lat, radius: '50', sort: 'distance', size: '15' }), { Authorization: 'KakaoAK ' + env.KAKAO_REST_API_KEY });
+    all.push(...j.documents.map(d => makePlace({ name: d.place_name, road: d.road_address_name, lot: d.address_name, category: d.category_name + ' ' + d.category_group_code, lat: +d.y, lng: +d.x, url: d.place_url.replace(/^http:/, 'https:') })));
+  }
+  return all;
+}
 // 네이버 지역 검색 (NAVER API HUB). 카카오에 없는 새 가게·작은 가게를 찾을 때
 export async function searchNaver(q, env = process.env) {
   const id = (env.NAVER_HUB_ID || '').trim(), key = (env.NAVER_HUB_SECRET || '').trim();
@@ -61,7 +72,18 @@ export function similar(a, b) {
   return 2 * hit / (A.length + B.length);
 }
 /** 확실할 때만 hit. 애매하면 candidates로 사용자에게 물어본다. */
-export async function resolve({ name, region, address = '', kind = '' }, find = search, geo = geocode, near = searchNear) {
+// 건물 번지까지 같은지 (시·도 표기는 달라도 됨: '부산광역시 …' ↔ '부산 …')
+const tail = a => norm((a || '').trim().split(/\s+/).slice(1).join(''));
+const sameAddr = (p, at) => (at.road && tail(p.address) === tail(at.road)) || (at.lot && tail(p.lot) === tail(at.lot));
+export async function resolve({ name, region, address = '', kind = '' }, find = search, geo = geocode, near = searchNear, at0 = placesAt) {
+  // 상호 없이 주소만 있으면: 그 주소에 있는 가게가 하나면 그것, 여러 곳이면 물어봄, 없으면 못 찾음
+  if (!(name || '').trim()) {
+    const at = address && await geo(address).catch(() => null);
+    if (!at) return { candidates: [] };
+    const here = (await at0(at, kind).catch(() => [])).filter(p => sameAddr(p, at));
+    const uniq = [...new Map(here.map(p => [p.key, p])).values()];
+    return uniq.length === 1 ? { hit: uniq[0] } : { candidates: uniq.slice(0, 3) };
+  }
   // 캡션에 주소가 있으면 그 주소가 제일 확실함: 근처에 같은 이름 가게가 있으면 그것, 없으면(지도에 없는 가게) 그 주소 위치에 저장
   const at = address && await geo(address).catch(() => null);
   if (at) {

@@ -143,15 +143,16 @@ test('공유방에서만 빼기: 그 방에서만 안 보이고 내 맛집·다�
   assert.ok(!db.hide(mine(db, 'a'), id, true)); // 내 맛집에선 숨기기 없음
   assert.ok(db.hide(r1, id, false)); assert.equal(db.view(r1).places.length, 1);
 });
-test('이름이 조금 달라도 후보로 묻기 (확정은 안 함)', async () => {
+test('이름이 조금 달라 후보가 하나뿐이면 묻지 않고 목록에만 남김', async () => {
   const H = makePlace({ name: '황제닭발꼼장어', road: '대전광역시 서구 탄방로7번길 33', category: '음식점 > 한식', lat: 36.3, lng: 127.4 });
   const K = makePlace({ name: '황제보쌈', road: '대전광역시 유성구 계룡로 1', category: '음식점 > 한식', lat: 36.3, lng: 127.3 });
   const r = await resolve({ name: '황제닭발숯불꼼장어', region: '대전' }, async () => [H, K]);
   assert.equal(r.hit, undefined); assert.deepEqual(r.candidates.map(x => x.name), ['황제닭발꼼장어']);
   const { db, bot } = setup({ resolve: async () => ({ candidates: [H] }) });
   const a = await bot({ userId: 'a', attachments: share });
-  assert.match(a.text, /: 이거\?\n/); assert.deepEqual(a.quick.map(q => q.title), ['맞음', '넘어가기']);
-  await bot({ userId: 'a', text: '맞음' }); assert.equal(view(db, 'a').places[0].name, '황제닭발꼼장어');
+  assert.equal(a, null); assert.equal(view(db, 'a').places.length, 0);
+  assert.equal(db.get('SELECT reason FROM misses').reason, '후보 1개라 안 물음');
+  assert.equal(db.get('SELECT pending FROM users WHERE id=?', 'a').pending, null);
 });
 test('운영자 본인은 하루 한도 없음', async () => {
   const { bot } = setup({ dailyLimit: 1 });
@@ -361,13 +362,13 @@ test('캡션 없고 사진에도 정보 없으면 조용히 넘어감', async ()
   const r = await bot({ userId: 'a', attachments: [{ type: 'share', url: 'https://lookaside.fbsbx.com/x', payload: { url: 'https://lookaside.fbsbx.com/x' } }] });
   assert.equal(r, null); // 캡션도 사진 정보도 없으면 조용히
 });
-test('지역 없는 글: 내가 많이 저장한 지역 후보만 묻고, 동네만 보내면 그 이름으로 다시 찾음', async () => {
+test('지역 없는 글: 내 지역에서 딱 맞으면 바로 저장, 후보가 하나뿐이면 안 묻고, 동네만 보내면 그 이름으로 다시 찾음', async () => {
   let n = 0, asked = null;
   const { db, bot } = setup({ extract: async () => [{ name: '가나커피', region: '' }],
     resolve: async f => { asked = f; return n++ === 0 ? { hit: A } : f.region === '부산' ? { hit: A } : { candidates: [A, B] }; } });
   await bot({ userId: 'a', attachments: share }); // 부산에 하나 저장
   const r = await bot({ userId: 'a', attachments: [{ ...share[0], url: 'https://x.fbcdn.net/w' }] });
-  assert.match(r.text, /이거\?/); assert.doesNotMatch(r.text, /성수/);
+  assert.match(r.text, /이미 있음/); assert.ok(!r.quick); // 내 지역(부산)에서 딱 맞는 곳이 나오면 묻지 않음
   db.run('UPDATE users SET pending=? WHERE id=?', JSON.stringify({ queue: [{ name: '가나커피', candidates: [B] }], trip: db.personalTrip('a').id }), 'a');
   await bot({ userId: 'a', text: '부산' });
   assert.deepEqual(asked, { name: '가나커피', region: '부산' });
@@ -377,4 +378,55 @@ test('지도에 없는 가게는 묻지 않음: 다 못 찾으면 무응답, 일
   const two = [{ name: '가나커피', region: '부산' }, { name: '없는집', region: '부산' }];
   const r = await setup({ extract: async () => two, resolve: async f => f.name === '없는집' ? { candidates: [] } : { hit: A } }).bot({ userId: 'a', attachments: share });
   assert.match(r.text, /저장함/); assert.doesNotMatch(r.text, /없는집|지도에 없음/); assert.ok(!r.quick);
+});
+test('못 찾은 공유는 보낸 사람 없이 목록에 남음', async () => {
+  const a = setup({ extract: async () => [] });
+  await a.bot({ userId: 'x', attachments: [{ ...share[0], payload: { title: '분위기 좋은 곳' } }] });
+  const b = setup({ resolve: async () => ({ candidates: [] }) });
+  await b.bot({ userId: 'y', attachments: [{ ...share[0], payload: { title: '가나커피 부산' } }] });
+  const [m1] = a.db.all('SELECT * FROM misses'), [m2] = b.db.all('SELECT * FROM misses');
+  assert.deepEqual([m1.reason, m1.caption, m1.url], ['이름 못 뽑음', '분위기 좋은 곳', share[0].url]);
+  assert.deepEqual([m2.reason, m2.name, m2.caption], ['검색에 없음', '가나커피 / 부산', '가나커피 부산']);
+  assert.ok(!JSON.stringify([m1, m2]).match(/"x"|"y"/));
+});
+test('같은 이름이 여러 곳이면 그때만 물어봄', async () => {
+  const { bot } = setup({ resolve: async () => ({ candidates: [A, B] }) });
+  const r = await bot({ userId: 'a', attachments: share });
+  assert.match(r.text, /여러 개 나옴/); assert.deepEqual(r.quick.map(q => q.title), ['1', '2', '넘어가기']);
+});
+test('상호 없이 주소만: 그 주소에 가게 하나면 저장, 여러 곳이면 물어봄, 옆 건물은 제외', async () => {
+  const at = { lat: 35, lng: 129, road: '부산광역시 부산진구 전포대로 1', lot: '' };
+  const C = makePlace({ name: '다라마식당', road: '부산 부산진구 전포대로 1', category: '음식점', lat: 35, lng: 129 });
+  const D = makePlace({ name: '옆집', road: '부산 부산진구 전포대로 3', category: '음식점', lat: 35, lng: 129 });
+  const geo = async () => at;
+  assert.equal((await resolve({ name: '', address: '부산 전포대로 1' }, null, geo, null, async () => [C, D])).hit.name, '다라마식당');
+  assert.deepEqual((await resolve({ name: '', address: '부산 전포대로 1' }, null, geo, null, async () => [A, C, D])).candidates.map(x => x.name), [A.name, C.name]);
+  assert.deepEqual((await resolve({ name: '', address: '부산 전포대로 1' }, null, geo, null, async () => [D])).candidates, []);
+});
+test('상호와 주소 둘 다 있는데 지도에 없는 가게: 그 주소 위치에 캡션 이름으로 저장', async () => {
+  const geo = async () => ({ lat: 36.3, lng: 127.4, road: '대전 대덕구 비래동로 1', lot: '대전 대덕구 비래동 126-6' });
+  const r = await resolve({ name: '새로연집', address: '대전 대덕구 비래동 126-6', kind: '술집' }, null, geo, async () => []);
+  assert.deepEqual([r.hit.name, r.hit.sido, r.hit.category], ['새로연집', '대전', '술집']);
+});
+test('여러 곳이어도 종류·내 지역으로 하나로 좁혀지면 묻지 않고 저장', async () => {
+  const C = makePlace({ name: '가나포차', road: '부산광역시 부산진구 서면로 1', category: '술집', lat: 35, lng: 129 });
+  const k = setup({ extract: async () => [{ name: '가나', region: '', kind: '술집' }], resolve: async () => ({ candidates: [A, C] }) });
+  assert.match((await k.bot({ userId: 'a', attachments: share })).text, /가나포차/);
+  const h = setup({ extract: async () => [{ name: '가나커피', region: '', kind: '카페' }], resolve: async f => f.region ? { candidates: [A, B] } : { candidates: [A, B] } });
+  await h.bot({ userId: 'b', text: '도움말' }); h.db.save(h.db.personalTrip('b').id, 'b', A);
+  const r = await h.bot({ userId: 'b', attachments: [{ ...share[0], url: 'https://x.fbcdn.net/z' }] });
+  assert.ok(!r?.quick); // 부산에 저장한 적 있으니 부산 지점으로
+});
+test('주소만 있는데 그 건물에 여러 곳이면 묻지 않고 넘어감', async () => {
+  const C = makePlace({ name: '다라마식당', road: '부산 부산진구 전포대로 1', category: '음식점', lat: 35, lng: 129 });
+  const { db, bot } = setup({ extract: async () => [{ name: '', region: '', address: '부산 전포대로 1', kind: '맛집' }], resolve: async () => ({ candidates: [C, { ...C, name: '마바사식당', key: 'x' }] }) });
+  assert.equal(await bot({ userId: 'a', attachments: share }), null);
+  assert.deepEqual(db.all('SELECT reason FROM misses').map(x => x.reason), ['주소에 가게 여러 곳']);
+});
+test('후보 하나라도 이름 아주 비슷+지역 맞으면 똑같이 저장함, 지역 다르면 안 함', async () => {
+  const S = makePlace({ name: '스타벅스 부산서면점', road: '부산광역시 부산진구 중앙대로 1', category: '카페', lat: 35, lng: 129 });
+  const ok = setup({ extract: async () => [{ name: '스타벅스 서면점', region: '부산', kind: '카페' }], resolve: async () => ({ candidates: [S] }) });
+  assert.match((await ok.bot({ userId: 'a', attachments: share })).text, /✅ 저장함\. .*스타벅스 부산서면점/);
+  const no = setup({ extract: async () => [{ name: '스타벅스 서면점', region: '대구', kind: '카페' }], resolve: async () => ({ candidates: [S] }) });
+  assert.equal(await no.bot({ userId: 'a', attachments: share }), null);
 });

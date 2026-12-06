@@ -2,7 +2,7 @@ import { extract as realExtract, snap as realSnap } from './extract.js';
 import { unlink } from 'node:fs/promises';
 import path from 'node:path';
 export const THUMBS = path.join(import.meta.dirname, '..', 'data', 'thumbs');
-import { resolve as realResolve, search as realSearch, norm } from './places.js';
+import { resolve as realResolve, search as realSearch, norm, similar } from './places.js';
 
 const ICON = { 카페: '☕️', 맛집: '🍽️', 술집: '🍺', '가볼 곳': '📍' };
 const HELP = `가징임. 자동 응답 봇임 🤖
@@ -31,17 +31,32 @@ export function makeBot(db, { extract = realExtract, resolve = realResolve, sear
   // 캡션에 지역이 없을 때 쓰는 그 사람의 주 활동 지역 (제일 많이 저장한 시·도)
   const homeOf = u => db.get('SELECT p.sido s FROM saves v JOIN places p ON p.id=v.place WHERE v.user=? GROUP BY p.sido ORDER BY count(*) DESC LIMIT 1', u)?.s;
   const inHome = (c, home) => (c.sido || '') === home || (c.address || '').startsWith(home);
+  const likely = (u, f, c) => {
+    const a = norm(f.name), b = norm(c.name);
+    if (!(a.length >= 3 && (b.startsWith(a) || a.startsWith(b) || similar(a, b) >= 0.6))) return false;
+    const regs = (f.region || '').split(/[\s,·/]+/).map(norm).filter(x => x.length >= 2);
+    const hay = norm(c.address + c.lot);
+    return regs.length ? regs.some(x => hay.includes(x) || (x.length > 2 && hay.includes(x.replace(/[시군구동읍면]$/, '')))) : !!homeOf(u) && inHome(c, homeOf(u));
+  };
+  const narrow = (u, f, cs) => {
+    const home = homeOf(u), mine = new Set(db.all('SELECT p.key FROM saves v JOIN places p ON p.id=v.place WHERE v.user=?', u).map(x => x.key));
+    for (const keep of [c => f.kind && c.category === f.kind, c => home && inHome(c, home), c => mine.has(c.key)]) {
+      const left = cs.filter(keep);
+      if (left.length === 1) return { hit: left[0] };
+      if (left.length > 1) cs = left;
+    }
+    return { candidates: cs };
+  };
   // 후보 질문은 한 번에 하나씩, 나머지는 pending.queue에 대기
+  // 못 찾은 공유를 남김 (보낸 사람은 안 남김). 기록이 실패해도 답장에는 영향 없게
+  const miss = (reason, name, caption, url) => { try { db.run('INSERT INTO misses(reason,name,caption,url) VALUES(?,?,?,?)', reason, name || null, caption ? String(caption).slice(0, 1000) : null, url || null); } catch {} };
   function ask(u, queue, lines, trip) {
     while (queue.length) {
       const q = queue[0];
       db.setPending(u, { queue, trip });
       if (!q.candidates.length) { queue.shift(); continue; } // 지도에 없으면 묻지 않고 넘어감 (DM에 글 치게 하지 않기)
-      if (q.candidates.length === 1) {
-        const c = q.candidates[0];
-        lines.push(`\n${q.name}: 이거?\n${c.name} · ${c.address}`);
-        return [{ title: '맞음', payload: 'pick:0' }, { title: '넘어가기', payload: 'skip' }];
-      }
+      // 후보가 하나뿐이면 확실하지 않은 것(비슷한 이름·지역 추측)이라 묻지 않고 넘어감. 묻는 건 같은 이름이 여러 곳일 때만 (사용자 결정)
+      if (q.candidates.length === 1) { miss('후보 1개라 안 물음', `${q.name} → ${q.candidates[0].name}`, null, q.src); queue.shift(); continue; }
       lines.push(`\n${q.name}: 여러 개 나옴. 어디임\n` + q.candidates.map((c, i) => `${i + 1}. ${c.name} · ${c.address}`).join('\n'));
       return [...q.candidates.map((c, i) => ({ title: `${i + 1}`, payload: `pick:${i}` })), { title: '넘어가기', payload: 'skip' }];
     }
@@ -121,7 +136,8 @@ export function makeBot(db, { extract = realExtract, resolve = realResolve, sear
         const [ps, thumb] = await Promise.all([extract({ caption: [a.payload?.title || a.title, text].filter(Boolean).join('\n'), url: a.url }), snap(a.url)]);
         // 원본 링크: 인스타가 릴스만 주소를 준다 (게시물은 내부 번호뿐)
         const src = /^https:\/\/www\.instagram\.com\/(reel|p)\/[\w-]+\/?$/.test(a.url) ? a.url : null;
-        ps.forEach(f => found.push({ ...f, thumb, src }));
+        ps.forEach(f => found.push({ ...f, thumb, src, caption: a.payload?.title || a.title, url: a.url }));
+        if (!ps.length) miss('이름 못 뽑음', null, a.payload?.title || a.title, a.url);
         if (!ps.length && thumb) dropThumbs([thumb]);
       }
       if (!found.length) {
@@ -138,15 +154,22 @@ export function makeBot(db, { extract = realExtract, resolve = realResolve, sear
         let r = await resolve(f);
         // 지역 없는 글("우리 초원은~" 같은 가게 계정 글): 내가 제일 많이 저장한 지역에서도 찾아보고, 확정하지 않고 물어봄
         const home = !r.hit && !f.region && homeOf(u);
-        if (home) { const h = await resolve({ ...f, region: home }); const hc = h.hit ? [h.hit] : h.candidates.filter(c => inHome(c, home)); r = { candidates: hc.length ? hc : r.candidates }; }
-        r.hit ? lines.push(saved(u, trip.id, r.hit, f.thumb, f.src)) : queue.push({ name: f.name, candidates: r.candidates, thumb: f.thumb, src: f.src });
+        if (home) { const h = await resolve({ ...f, region: home }); r = h.hit ? { hit: h.hit } : { candidates: (h.candidates.filter(c => inHome(c, home)).length ? h.candidates.filter(c => inHome(c, home)) : r.candidates) }; }
+        // 최대한 안 묻기 (사용자 결정): 여러 곳이면 가게 종류 → 내 주 지역 → 이미 저장한 곳 순으로 좁혀서 하나 남으면 그걸로
+        if (!r.hit && r.candidates.length > 1) r = narrow(u, f, r.candidates);
+        // 후보가 하나뿐이어도 이름이 아주 비슷하고 지역이 맞으면 바로 저장 (스타벅스 서면점 → 스타벅스 부산서면점). 답은 다른 저장과 똑같이
+        if (!r.hit && f.name && r.candidates.length === 1 && likely(u, f, r.candidates[0])) r = { hit: r.candidates[0] };
+        // 묻는 건 상호만 있고 주소가 없을 때뿐. 주소로 찾았는데 그 건물에 여러 곳이면 묻지 않고 넘어감 (사용자 결정)
+        if (!r.hit && !f.name && r.candidates.length > 1) { miss('주소에 가게 여러 곳', [f.address, ...r.candidates.map(c => c.name)].join(' / '), f.caption, f.url); r = { candidates: [], noted: true }; }
+        r.hit ? lines.push(saved(u, trip.id, r.hit, f.thumb, f.src)) : queue.push({ name: f.name || f.address, candidates: r.candidates, thumb: f.thumb, src: f.src });
+        if (!r.hit && !r.candidates.length && !r.noted) miss(f.name ? '검색에 없음' : '주소에 가게 없음', [f.name, f.region, f.address].filter(Boolean).join(' / '), f.caption, f.url);
       }
       // 여러 장짜리 게시물은 인스타가 첫 장만 넘겨준다
       if (found.length <= 2 && uniq.some(a => (a.originalType || a.type) === 'ig_post')) lines.push('\n📸 여러 장짜리는 보고 있던 장만 보임. 다른 가게는 그 장으로 넘겨서 다시 공유하기.');
       // 못 찾은 건 조용히 버림. 저장한 것도 물어볼 것도 없으면 아무 답도 안 함
-      const lost = queue.filter(q => !q.candidates.length).map(q => q.thumb).filter(t => t && !queue.some(q => q.candidates.length && q.thumb === t));
+      const lost = queue.filter(q => q.candidates.length < 2).map(q => q.thumb).filter(t => t && !queue.some(q => q.candidates.length > 1 && q.thumb === t));
       if (lost.length) await dropThumbs(db.unusedThumbs(lost));
-      if (!queue.some(q => q.candidates.length) && !lines.some(l => /저장함|이미 있음|해외/.test(l))) return null;
+      if (!queue.some(q => q.candidates.length > 1) && !lines.some(l => /저장함|이미 있음|해외/.test(l))) { ask(u, queue, lines, trip.id); return null; }
       return out(u, trip.id, lines, ask(u, queue, lines, trip.id));
     }
     if (!t || attachments.length) return guide();
@@ -174,7 +197,7 @@ export function makeBot(db, { extract = realExtract, resolve = realResolve, sear
         const c = q.candidates[m[1] !== undefined ? +m[1] : m[2] - 1];
         if (c) { const lines = [saved(u, target.id, c, q.thumb, q.src)]; return out(u, target.id, lines, ask(u, rest, lines, target.id)); }
       }
-      if (/^(skip|건너뛰기|넘어가기)$/.test(t)) { if (q.thumb && !rest.some(x => x.thumb === q.thumb)) await dropThumbs(db.unusedThumbs([q.thumb])); if (!rest.length) { db.setPending(u, null); return null; } const lines = []; return out(u, target.id, lines, ask(u, rest, lines, target.id)); } // 건너뛰면 조용히. 남은 질문만 이어서
+      if (/^(skip|건너뛰기|넘어가기)$/.test(t)) { miss('후보 넘어감', [q.name, ...q.candidates.map(c => c.name)].join(' / '), null, q.src); if (q.thumb && !rest.some(x => x.thumb === q.thumb)) await dropThumbs(db.unusedThumbs([q.thumb])); if (!rest.length) { db.setPending(u, null); return null; } const lines = []; return out(u, target.id, lines, ask(u, rest, lines, target.id)); } // 건너뛰면 조용히. 남은 질문만 이어서
       if (t.length > 40) return null;
       if (!owner && !db.spend(u, dailyLimit)) return LIMIT;
       // "대전"처럼 지역만 보내면 물어본 가게 이름에 붙여서 다시 찾음
@@ -191,6 +214,7 @@ export function makeBot(db, { extract = realExtract, resolve = realResolve, sear
     if (!owner && !db.spend(u, dailyLimit)) return LIMIT;
     const c = (await search(m[1])).slice(0, 3);
     if (!c.length) return { text: `${m[1]}: 못 찾음. 미안. 지역이랑 이름 같이 보내주기.\n\n사용법은 "도움말"` };
+    if (c.length === 1) return out(u, trip.id, [saved(u, trip.id, c[0])]); // 직접 '찾기'로 하나 나오면 바로 저장
     const lines = [];
     return out(u, trip.id, lines, ask(u, [{ name: m[1], candidates: c }], lines, trip.id));
   };

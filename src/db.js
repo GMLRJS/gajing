@@ -36,6 +36,9 @@ export function openDb(file) {
   if (!all('PRAGMA table_info(trips)').some(c => c.name === 'start_d')) d.exec('ALTER TABLE trips ADD COLUMN start_d TEXT; ALTER TABLE trips ADD COLUMN end_d TEXT');
   // 숙소 (어디가징마다, 누가 넣었는지)
   d.exec(`CREATE TABLE IF NOT EXISTS stays(trip INT REFERENCES trips(id) ON DELETE CASCADE, place INT REFERENCES places(id), user TEXT, at INT DEFAULT (unixepoch()), PRIMARY KEY(trip,place))`);
+  // 못 찾은 공유 (찾는 방식 고칠 때 보는 용도). 누가 보냈는지는 남기지 않는다. 90일 지나면 지움
+  d.exec(`CREATE TABLE IF NOT EXISTS misses(id INTEGER PRIMARY KEY, at INT DEFAULT (unixepoch()), reason TEXT, name TEXT, caption TEXT, url TEXT)`);
+  run('DELETE FROM misses WHERE at < unixepoch() - 90*86400');
   // 방 메모 (예: '지니랑 12월'). 같은 지역 방이 여러 개일 때 구분용
   if (!all('PRAGMA table_info(trips)').some(c => c.name === 'memo')) d.exec('ALTER TABLE trips ADD COLUMN memo TEXT');
   const cleanMemo = x => String(x ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 20) || null;
